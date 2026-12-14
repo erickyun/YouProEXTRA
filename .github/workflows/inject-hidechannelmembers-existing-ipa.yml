@@ -7,7 +7,7 @@ on:
         description: "Existing prebuilt YouTubePlus IPA direct-download link"
         type: string
         required: true
-        default: "https://github.com/mrdrvt99/YouProEXTRA/releases/download/ytl-ipa9/YouTubePlus_21.47.6_6.0.ipa"
+        default: "https://github.com/mrdrvt99/YouProEXTRA/releases/download/ytl-ipa8/YouTubePlus_21.49.5_6.0.1.ipa"
       version:
         description: "0.11.0 members + live chat + search suggestions + initial trending list"
         type: choice
@@ -95,17 +95,24 @@ jobs:
           if [[ "$EVENT_NAME" == 'workflow_dispatch' ]]; then
             IPA_URL="$USER_IPA_URL"
           else
-            IPA_URL='https://github.com/mrdrvt99/YouProEXTRA/releases/download/ytl-ipa9/YouTubePlus_21.47.6_6.0.ipa'
+            IPA_URL='https://github.com/mrdrvt99/YouProEXTRA/releases/download/ytl-ipa8/YouTubePlus_21.49.5_6.0.1.ipa'
           fi
           test -n "$IPA_URL"
           echo "::add-mask::$IPA_URL"
           curl -fL --retry 4 --retry-all-errors --connect-timeout 30 \
             --output original.ipa "$IPA_URL"
+          if [[ "$IPA_URL" == 'https://github.com/mrdrvt99/YouProEXTRA/releases/download/ytl-ipa8/YouTubePlus_21.49.5_6.0.1.ipa' ]]; then
+            echo '28af5a237972faa6f46f7d9bc9c7ea407213b53697a11ea36d6b567f178c89a6  original.ipa' | shasum -a 256 -c -
+          fi
           unzip -tqq original.ipa
           python3 - <<'PY'
-          import zipfile,sys
+          import zipfile,os,plistlib,re
           with zipfile.ZipFile('original.ipa') as z:
               names=set(z.namelist())
+              version=plistlib.loads(z.read('Payload/YouTube.app/Info.plist'))['CFBundleShortVersionString']
+              assert re.fullmatch(r'[0-9]+(?:[.][0-9]+)*', version)
+              with open(os.environ['GITHUB_ENV'], 'a') as env:
+                  print('YT_VERSION='+version, file=env)
               exe='Payload/YouTube.app/YouTube'
               assert exe in names, 'Source IPA missing YouTube main binary'
               assert 'Payload/YouTube.app/Info.plist' in names, 'Source IPA missing Info.plist'
@@ -135,8 +142,8 @@ jobs:
       - name: Inject custom deb into prebuilt IPA without rebuilding existing tweaks
         shell: bash
         run: |
-          cyan -i original.ipa -o "YouTubePlus_21.47.6_HideChannelMembers_${HCM_VERSION}.ipa" -f "$DEB_PATH"
-          unzip -tqq "YouTubePlus_21.47.6_HideChannelMembers_${HCM_VERSION}.ipa"
+          cyan -i original.ipa -o "YouTubePlus_${YT_VERSION}_HideChannelMembers_${HCM_VERSION}.ipa" -f "$DEB_PATH"
+          unzip -tqq "YouTubePlus_${YT_VERSION}_HideChannelMembers_${HCM_VERSION}.ipa"
 
       - name: Validate existing tweak retention and Mach-O header safety
         shell: bash
@@ -144,7 +151,7 @@ jobs:
           python3 - <<'PY'
           import zipfile, struct, os, plistlib
           original='original.ipa'
-          output=f"YouTubePlus_21.47.6_HideChannelMembers_{os.environ['HCM_VERSION']}.ipa"
+          output=f"YouTubePlus_{os.environ['YT_VERSION']}_HideChannelMembers_{os.environ['HCM_VERSION']}.ipa"
           prefix='Payload/YouTube.app/'
           with zipfile.ZipFile(original) as before, zipfile.ZipFile(output) as after:
               old=set(before.namelist()); new=set(after.namelist())
@@ -193,8 +200,8 @@ jobs:
       - name: Upload ready-to-sign IPA
         uses: actions/upload-artifact@v4
         with:
-          name: YouTubePlus-HideChannelMembers-${{ env.HCM_VERSION }}
-          path: YouTubePlus_21.47.6_HideChannelMembers_*.ipa
+          name: YouTubePlus-${{ env.YT_VERSION }}-PlaybackFix-HideChannelMembers-${{ env.HCM_VERSION }}
+          path: YouTubePlus_*_HideChannelMembers_*.ipa
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -203,6 +210,6 @@ jobs:
         shell: bash
         run: |
           echo "### IPA ready for SideStore signing" >> "$GITHUB_STEP_SUMMARY"
-          echo "Base: YouTubePlus 21.47.6 / YTLite 6.0 (existing tweaks preserved)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Base: YouTubePlus ${YT_VERSION} (existing tweaks preserved)." >> "$GITHUB_STEP_SUMMARY"
           echo "Playback guard compiled into HideChannelMembers ${HCM_VERSION} .deb." >> "$GITHUB_STEP_SUMMARY"
           echo "Download the workflow artifact, unzip it, and sign/install the IPA with SideStore." >> "$GITHUB_STEP_SUMMARY"
