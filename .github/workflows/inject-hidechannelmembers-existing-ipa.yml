@@ -32,7 +32,7 @@ permissions:
 jobs:
   inject:
     name: Inject HideChannelMembers with quality guard into already-modded IPA
-    runs-on: ${{ github.event_name == 'push' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-24.04' || 'macos-15-intel' }}
     timeout-minutes: 45
     steps:
       - name: Select tested tweak source
@@ -83,7 +83,7 @@ jobs:
       - name: Compile guard alongside pinned filters
         run: |
           cp compatibility/PlaybackFix/Quality.x HideChannelMembersDeb/
-          sed -i '' 's/^HideChannelMembers_FILES = Tweak.x$/HideChannelMembers_FILES = Tweak.x Quality.x/' HideChannelMembersDeb/Makefile
+          perl -pi -e 's/^HideChannelMembers_FILES = Tweak.x$/HideChannelMembers_FILES = Tweak.x Quality.x/' HideChannelMembersDeb/Makefile
           grep -F 'Tweak.x Quality.x' HideChannelMembersDeb/Makefile
 
       - name: Download existing prebuilt IPA
@@ -122,7 +122,7 @@ jobs:
           PY
 
       - name: Set up Theos
-        uses: Randomblock1/theos-action@v1
+        uses: Randomblock1/theos-action@184d67154adbc25eb9b11694b9a51fdb55dee51d
 
       - name: Build exactly one custom .deb
         working-directory: HideChannelMembersDeb
@@ -137,7 +137,7 @@ jobs:
           echo "DEB_PATH=$DEB" >> "$GITHUB_ENV"
 
       - name: Install cyan injector
-        run: pipx install --force https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+        run: pipx install --force https://github.com/asdfzxcvbn/pyzule-rw/archive/740d3716dcd98c20c000f12cdb88f1f0b2a533a4.zip
 
       - name: Inject custom deb into prebuilt IPA without rebuilding existing tweaks
         shell: bash
