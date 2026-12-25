@@ -1,0 +1,20 @@
+name: Remove superseded IPA 17829827170
+on:
+  push:
+    branches: ['update/youtube-21.51.1-ytlite-6.0.3']
+    paths: ['.github/workflows/remove-superseded-ipa.yml']
+permissions:
+  actions: write
+jobs:
+  cleanup:
+    if: github.repository == 'erickyun/YouProEXTRA'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify previous archive identity and remove only that artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint=repos/erickyun/YouProEXTRA/actions/artifacts/17829827170
+          gh api "$endpoint" | jq -e '.workflow_run.id == 51737215828 and .workflow_run.head_sha == "df4a5b4d0c879d3fe53fb79f676cd057e7d116de" and .digest == "sha256:ed558dc8e779fb909cc6314458de22c96aece1d432a6ac45445ced68fafd2338"'
+          gh api --method DELETE "$endpoint"
