@@ -45,7 +45,7 @@ on:
         type: boolean
 
       ytuhd:
-        description: "Integrate YTUHD(21.25.5+ incompatible)"
+        description: "Integrate YTUHD"
         default: false
         required: false
         type: boolean
@@ -87,7 +87,7 @@ on:
         type: boolean
 
       ythold:
-        description: "Integrate YTHoldForSpeed"
+        description: "Integrate YTHoldForSpeed(iOS14+)"
         default: false
         required: false
         type: boolean
@@ -100,6 +100,12 @@ on:
 
       nativeshare:
         description: "Integrate YTNativeShare(19.35.3+)"
+        default: false
+        required: false
+        type: boolean
+
+      youfixplaybackissues:
+        description: "Integrate YouFixPlaybackIssues(iOS16+)"
         default: false
         required: false
         type: boolean
@@ -134,7 +140,7 @@ jobs:
       - name: Hide Sensitive Inputs
         uses: levibostian/action-hide-sensitive-inputs@v1
         with:
-          exclude_inputs: bundle_id,display_name,youpip,ytuhd,ryd,ytabconfig,youquality,ytweaks,yougetcaption,demc,ytlowcontrastmode,youchoose,ythold,volumeboost,nativeshare,opensafari,pleasedontstopthemusic
+          exclude_inputs: bundle_id,display_name,youpip,ytuhd,ryd,ytabconfig,youquality,ytweaks,yougetcaption,demc,ytlowcontrastmode,youchoose,ythold,volumeboost,nativeshare,opensafari,pleasedontstopthemusic,youfixplaybackissues
 
       - name: Download and Validate IPA
         env:
@@ -161,6 +167,8 @@ jobs:
           plist_dir="$RUNNER_TEMP/ytplist"
           mkdir -p "$plist_dir"
           unzip -q -j -o youtube.ipa "Payload/YouTube.app/Info.plist" -d "$plist_dir"
+          mkdir -p ytextracted
+          unzip -q -o youtube.ipa "Payload/YouTube.app/YouTube" -d ytextracted
           yt_version="$(plutil -extract CFBundleVersion raw -o - "$plist_dir/Info.plist" | tr -d '\r\n' | tr -c 'A-Za-z0-9._+~-' '_')"
           rm -rf "$plist_dir"
           if [ -z "$yt_version" ]; then
@@ -184,7 +192,7 @@ jobs:
         run: |
           brew uninstall --ignore-dependencies bicep || true
           brew untap aws/tap azure/bicep || true
-          brew install --quiet make ldid
+          brew install --quiet make ldid meson ninja
 
       - name: Set PATH Environment Variables
         run: |
@@ -209,7 +217,7 @@ jobs:
           }
           download "https://github.com/inoahdev/tbd/releases/download/2.2/tbd-mac" /usr/local/bin/tbd
           chmod +x /usr/local/bin/tbd
-
+          
       - name: Clone Open in YouTube (Safari Extension)
         if: inputs.opensafari == true
         run: |
@@ -272,6 +280,7 @@ jobs:
           ythold_commit: ${{ steps.commit_hashes.outputs.ythold }}
           volumeboost_commit: ${{ steps.commit_hashes.outputs.volumeboost }}
           nativeshare_commit: ${{ steps.commit_hashes.outputs.nativeshare }}
+          youfixplaybackissues: ${{ inputs.youfixplaybackissues }}
           youfixplaybackissues_commit: ${{ steps.commit_hashes.outputs.youfixplaybackissues }}
           pleasedontstopthemusic_commit: ${{ steps.commit_hashes.outputs.pleasedontstopthemusic }}
 
@@ -288,10 +297,6 @@ jobs:
           find Files -type f \( -name "*.h" -o -name "*.x" -o -name "*.m" \) -exec perl -pi -e 's/#import <roothide\.h>/#import <rootless.h>\n#define jbroot(path) ROOT_PATH_NS(path)/g' {} +
           if [ -f control ]; then ctl=control; else ctl=DEBIAN/control; fi
           version="$(grep '^Version:' "$ctl" | awk '{print $2}' | tr -d '\r\n' | tr -c 'A-Za-z0-9._+~-' '_')"
-          if [ -z "$version" ]; then
-            echo "::error::Could not read the version from $ctl"
-            exit 1
-          fi
           echo "YOUMOD_VERSION=$version" >> "$GITHUB_ENV"
           make clean package DEBUG=0 FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           mv packages/*.deb ${{ github.workspace }}/youmod.deb
@@ -306,8 +311,10 @@ jobs:
       - name: Clone and Build YTUHD
         if: inputs.ytuhd == true && steps.cache_tweaks.outputs.cache_ytuhd_hit != 'true'
         run: |
-          git clone --quiet --depth=1 https://github.com/Tonwalter888/YTUHD.git
-          cd YTUHD && make clean package DEBUG=0 FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          git clone --quiet --depth=1 --recurse-submodules --shallow-submodules https://github.com/PoomSmart/YTUHD.git
+          cd YTUHD
+          make libvpx && make dav1d
+          make package DEBUG=0 FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless SIDELOAD=1
           mv packages/*.deb ${{ github.workspace }}/ytuhd.deb
 
       - name: Clone and Build Return-YouTube-Dislikes
@@ -397,7 +404,7 @@ jobs:
           mv packages/*.deb ${{ github.workspace }}/nativeshare.deb
 
       - name: Clone and Build YouFixPlaybackIssues
-        if: steps.cache_tweaks.outputs.cache_youfixplaybackissues_hit != 'true'
+        if: inputs.youfixplaybackissues == true && steps.cache_tweaks.outputs.cache_youfixplaybackissues_hit != 'true'
         run: |
           git clone --quiet --depth=1 https://github.com/mrdrvt99/YouFixPlaybackIssues.git
           cd YouFixPlaybackIssues/YouFixPlaybackIssues && make clean package DEBUG=0 FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless TARGET=iphone:clang:${SDK_VERSION}
@@ -429,6 +436,18 @@ jobs:
           ipa_name="YouMod_${YT_VERSION}_${YOUMOD_VERSION}.ipa"
           cyan -i youtube.ipa -o "$ipa_name" -uwesf "${tweaks[@]}" -n "$DISPLAY_NAME" -b "$BUNDLE_ID"
           echo "IPA_NAME=$ipa_name" >> "$GITHUB_ENV"
+
+      - name: Check Mach-O header room
+        run: |
+          curl -fsSL -o machohdr.py \
+            https://raw.githubusercontent.com/Tonwalter888/YouMod/main/tools/machohdr.py
+          chmod +x machohdr.py
+          mkdir -p "$THEOS/toolchain/linux/iphone/bin"
+          ln -sf "$(xcrun -f clang)" "$THEOS/toolchain/linux/iphone/bin/clang"
+          python3 machohdr.py check \
+            ytextracted/Payload/YouTube.app/YouTube \
+            "$IPA_NAME" \
+            "$IPA_NAME"
 
       - name: Create a Draft Release
         env:
