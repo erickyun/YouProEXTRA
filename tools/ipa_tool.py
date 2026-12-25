@@ -2,8 +2,8 @@
 """Prepare and audit the custom IPA. Standard library only.
 
 has-fix  DYLIB                      exit 0 if YTLite carries its own video-open crash fix
-swap     BASE.ipa OFFICIAL.dylib OUT.ipa   put a YTLite binary in the base IPA in place
-audit    BASE.ipa OUT.ipa OFFICIAL.dylib --hcm VERSION --guard yes|no
+
+audit    BASE.ipa OUT.ipa --hcm VERSION --guard yes|no
 """
 import argparse, hashlib, os, plistlib, struct, sys, zipfile
 
@@ -76,21 +76,6 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def swap(base, dylib, out):
-    with open(dylib, 'rb') as f:
-        new = f.read()
-    MachO(new, dylib)
-    replaced = 0
-    with zipfile.ZipFile(base) as src, zipfile.ZipFile(out, 'w') as dst:
-        for info in src.infolist():
-            data = src.read(info)
-            if info.filename == YTLITE:
-                data, replaced = new, replaced + 1
-            dst.writestr(info, data, compresslevel=1)
-    assert replaced == 1, f'expected one {YTLITE}, found {replaced}'
-    print('YTLite.dylib replaced in place with', sha(new))
-
-
 def audit(a):
     lines, problems = [], []
 
@@ -111,7 +96,7 @@ def audit(a):
         crc = {i.filename: i.CRC for i in before.infolist()}
         changed = {i.filename for i in after.infolist()
                    if i.filename in crc and i.CRC != crc[i.filename]}
-        allowed = {APP + 'YouTube', YTLITE, APP + 'cyan.entitlements'}  # cyan's own note
+        allowed = {APP + 'YouTube', APP + 'cyan.entitlements'}  # cyan's own note
         unexpected = sorted(n for n in changed - allowed
                             if not n.startswith(FW + 'CydiaSubstrate.framework/'))
         check(not unexpected, f'No unexpected base file changed {unexpected[:10]}')
@@ -159,12 +144,10 @@ def audit(a):
         check(not orphans, f'Every dylib is loaded by YouTube {orphans}')
 
         ytl = after.read(YTLITE)
-        with open(a.official, 'rb') as f:
-            official = MachO(f.read(), 'official YTLite')
-        check(MachO(ytl, YTLITE).text == official.text,
-              "YTLite code identical to the developer's official release")
+        check(ytl == before.read(YTLITE), 'YTLite byte-identical to input SHA-256 ' + sha(ytl))
+        check(all(before.read(n) == after.read(n) for n in libs if n in old), 'All original dylibs byte-identical')
         has_fix = FIX_MARKER in ytl
-        lines.append(f"ℹ️ YTLite own video-open fix: {'present' if has_fix else 'absent'}")
+        lines.append(f"ℹ️ YTLite video-open fix marker: {'present' if has_fix else 'absent'}")
         hcm = after.read(HCM)
         guard = GUARD_MARKER in hcm
         check(guard == (a.guard == 'yes') and guard != has_fix,
@@ -184,7 +167,7 @@ def audit(a):
         lines.append(f'ℹ️ Output SHA-256 `{digest}` ({os.path.getsize(a.out)} bytes)')
         lines += ['', '| Tweak / library | State vs base | SHA-256 |', '|---|---|---|']
         for n in libs:
-            state = 'added' if n not in old else 'official build' if n == YTLITE else \
+            state = 'added' if n not in old else \
                 'changed' if n in changed else 'same'
             lines.append(f'| {os.path.basename(n)} | {state} | `{sha(after.read(n))[:16]}` |')
     print('\n'.join(lines))
@@ -199,14 +182,11 @@ def audit(a):
 p = argparse.ArgumentParser()
 sub = p.add_subparsers(dest='cmd', required=True)
 c = sub.add_parser('has-fix'); c.add_argument('dylib')
-c = sub.add_parser('swap'); [c.add_argument(x) for x in ('base', 'dylib', 'out')]
-c = sub.add_parser('audit'); [c.add_argument(x) for x in ('base', 'out', 'official')]
+c = sub.add_parser('audit'); [c.add_argument(x) for x in ('base', 'out')]
 c.add_argument('--hcm', required=True); c.add_argument('--guard', choices=['yes', 'no'], required=True)
 a = p.parse_args()
 if a.cmd == 'has-fix':
     with open(a.dylib, 'rb') as f:
         sys.exit(0 if FIX_MARKER in f.read() else 1)
-elif a.cmd == 'swap':
-    swap(a.base, a.dylib, a.out)
 else:
     audit(a)
