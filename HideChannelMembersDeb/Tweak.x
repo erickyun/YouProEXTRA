@@ -1,4 +1,6 @@
-// HideChannelMembers 0.11.0 (members, live chat, search suggestions and zero-state list)
+// HideChannelMembers 0.12.0 (members, live chat, search suggestions and zero-state list)
+// 0.12.0: YouTube 21.51.1 ships two search classes under an "Impl" suffix.
+// Resolve either name at launch so the search filters work on old and new builds.
 // Target identified by MemberShelfInspector on YouTube iOS 21.42.4:
 // YTISectionListRenderer -> YTISectionListSupportedRenderers ->
 // YTIItemSectionRenderer -> YTIItemSectionSupportedRenderers ->
@@ -343,6 +345,7 @@ static BOOL HCMIsSearchEntryController(id controller) {
     for (Class cls=[controller class]; cls; cls=class_getSuperclass(cls)) {
         NSString *name=NSStringFromClass(cls);
         if ([name isEqualToString:@"YTSearchViewController"] ||
+            [name isEqualToString:@"YTSearchViewControllerImpl"] ||
             [name isEqualToString:@"YTSearchSuggestionsViewController"] ||
             [name isEqualToString:@"YTSearchSuggestionViewController"] ||
             [name isEqualToString:@"YTZeroStateSearchViewController"] ||
@@ -403,6 +406,7 @@ static void HCMHideSearchEntrySuggestions(UIViewController *controller) {
     HCMHideSearchEntryLists(root,0);
 }
 
+%group SearchEntry
 %hook YTSearchViewController
 - (void)viewDidLayoutSubviews {
     %orig;
@@ -416,11 +420,14 @@ static void HCMHideSearchEntrySuggestions(UIViewController *controller) {
     // Suppress suggestion payload, independent of interface language.
 }
 %end
+%end
 
+%group SuggestionsCache
 %hook YTPersonalizedSuggestionsCacheProvider
 - (id)activeCache {
     return nil;
 }
+%end
 %end
 
 
@@ -434,3 +441,33 @@ static void HCMHideSearchEntrySuggestions(UIViewController *controller) {
     }
 }
 %end
+
+// Return the class that really implements the selector; a protocol-only or
+// removed name must not swallow the hook silently.
+static Class HCMClassImplementing(NSArray<NSString *> *names, SEL selector) {
+    for (NSString *name in names) {
+        Class cls = NSClassFromString(name);
+        if (cls && class_getInstanceMethod(cls, selector)) return cls;
+    }
+    return Nil;
+}
+
+%ctor {
+    %init;
+    Class search = HCMClassImplementing(
+        @[@"YTSearchViewControllerImpl", @"YTSearchViewController"],
+        @selector(setSuggestions:));
+    if (search) {
+        %init(SearchEntry, YTSearchViewController = search);
+    } else {
+        NSLog(@"[HideChannelMembers] search entry controller not found");
+    }
+    Class cache = HCMClassImplementing(
+        @[@"YTPersonalizedSuggestionsCacheProviderImpl", @"YTPersonalizedSuggestionsCacheProvider"],
+        @selector(activeCache));
+    if (cache) {
+        %init(SuggestionsCache, YTPersonalizedSuggestionsCacheProvider = cache);
+    } else {
+        NSLog(@"[HideChannelMembers] suggestions cache provider not found");
+    }
+}
