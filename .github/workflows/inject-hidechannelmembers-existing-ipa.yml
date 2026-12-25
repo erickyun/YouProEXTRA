@@ -23,15 +23,6 @@ on:
           - "0.6.0"
           - "0.5.0"
           - "0.4.0"
-      ytlite_version:
-        description: "Official YTLite release placed in the IPA"
-        type: choice
-        required: true
-        default: "6.0.3"
-        options:
-          - "6.0.3"
-          - "6.0.2"
-          - "6.0.1"
   push:
     branches: [main, fix/video-playback-crash, update/youtube-21.51.1-ytlite-6.0.3]
     paths:
@@ -99,39 +90,6 @@ jobs:
             tools
           persist-credentials: false
 
-      - name: Download official YTLite and decide on the playback guard
-        shell: bash
-        env:
-          YTLITE_VERSION: ${{ inputs.ytlite_version || '6.0.3' }}
-        run: |
-          # The base IPA ships a modified YTLite. Use the developer's own release instead.
-          case "$YTLITE_VERSION" in
-            6.0.3) digest=a5f345aad88166b18186b952e4bd2e6a99be17dcc21b5f03772348d006a11157 ;;
-            6.0.2) digest=23fa9b69d016be98d6a0a109575cadd234d7562759d345ea0d00e72a15faa96d ;;
-            6.0.1) digest=a95e0056b975e3e6f38fde4354276f20f4c4bd8e786906fee6c4e36111df934a ;;
-            *) echo "::error::No pinned digest for YTLite $YTLITE_VERSION"; exit 1 ;;
-          esac
-          curl -fL --retry 4 --retry-all-errors --connect-timeout 30 --output ytlite.deb \
-            "https://github.com/dayanch96/YTLite/releases/download/v${YTLITE_VERSION}/com.dvntm.ytlite_${YTLITE_VERSION}_iphoneos-arm.deb"
-          echo "$digest  ytlite.deb" | shasum -a 256 -c -
-          mkdir ytlite && (cd ytlite && ar -x ../ytlite.deb && tar -xf data.tar.*)
-          cp ytlite/Library/MobileSubstrate/DynamicLibraries/YTLite.dylib official-YTLite.dylib
-          # YTLite 6.0.2+ fixes the video-open crash itself; a second hook on the
-          # same initializer could return nil. Older releases still need the guard.
-          if python3 compatibility/tools/ipa_tool.py has-fix official-YTLite.dylib; then
-            echo 'PLAYBACK_GUARD=no' >> "$GITHUB_ENV"
-          else
-            echo 'PLAYBACK_GUARD=yes' >> "$GITHUB_ENV"
-          fi
-          echo "YTLITE_VERSION=$YTLITE_VERSION" >> "$GITHUB_ENV"
-
-      - name: Compile guard alongside filters
-        if: env.PLAYBACK_GUARD == 'yes'
-        run: |
-          cp compatibility/PlaybackFix/Quality.x HideChannelMembersDeb/
-          perl -pi -e 's/^HideChannelMembers_FILES = Tweak.x$/HideChannelMembers_FILES = Tweak.x Quality.x/' HideChannelMembersDeb/Makefile
-          grep -F 'Tweak.x Quality.x' HideChannelMembersDeb/Makefile
-
       - name: Download existing prebuilt IPA
         shell: bash
         env:
@@ -169,6 +127,25 @@ jobs:
               print('Input IPA includes',len(libs),'pre-existing dylib files')
           PY
 
+      - name: Inspect bundled YTLite without replacing it
+        run: |
+          unzip -p original.ipa Payload/YouTube.app/Frameworks/YTLite.dylib > bundled.dylib
+          test -s bundled.dylib
+          shasum -a 256 bundled.dylib
+          if python3 compatibility/tools/ipa_tool.py has-fix bundled.dylib; then
+            echo 'PLAYBACK_GUARD=no' >> "$GITHUB_ENV"
+          else
+            test "$?" -eq 1
+            echo 'PLAYBACK_GUARD=yes' >> "$GITHUB_ENV"
+          fi
+
+      - name: Compile guard alongside filters
+        if: env.PLAYBACK_GUARD == 'yes'
+        run: |
+          cp compatibility/PlaybackFix/Quality.x HideChannelMembersDeb/
+          perl -pi -e 's/^HideChannelMembers_FILES = Tweak.x$/HideChannelMembers_FILES = Tweak.x Quality.x/' HideChannelMembersDeb/Makefile
+          grep -F 'Tweak.x Quality.x' HideChannelMembersDeb/Makefile
+
       - name: Set up Theos
         uses: Randomblock1/theos-action@184d67154adbc25eb9b11694b9a51fdb55dee51d
 
@@ -187,26 +164,11 @@ jobs:
       - name: Install cyan injector
         run: pipx install --force https://github.com/asdfzxcvbn/pyzule-rw/archive/740d3716dcd98c20c000f12cdb88f1f0b2a533a4.zip
 
-      - name: Put the official YTLite in the base IPA
-        shell: bash
-        run: |
-          # Replace the file before injection. Passing the YTLite deb to cyan adds a
-          # second load command for a library the executable already loads.
-          TOOLS=$(dirname "$(find "$(pipx environment --value PIPX_LOCAL_VENVS)/cyan" \
-            -path "*/cyan/tools/$(uname -s)/$(uname -m)/ldid" -print -quit)")
-          test -x "$TOOLS/ldid"
-          cp official-YTLite.dylib YTLite.dylib
-          "$TOOLS/install_name_tool" -id @rpath/YTLite.dylib \
-            -change /Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate \
-            @rpath/CydiaSubstrate.framework/CydiaSubstrate YTLite.dylib
-          "$TOOLS/ldid" -S -M YTLite.dylib
-          python3 compatibility/tools/ipa_tool.py swap original.ipa YTLite.dylib prepared.ipa
-
       - name: Inject custom deb into prebuilt IPA without rebuilding existing tweaks
         shell: bash
         run: |
-          IPA_NAME="YouTubePlus_${YT_VERSION}_${YTLITE_VERSION}_HideChannelMembers_${HCM_VERSION}.ipa"
-          cyan -i prepared.ipa -o "$IPA_NAME" -f "$DEB_PATH"
+          IPA_NAME="YouTubePlus_${YT_VERSION}_Original_HideChannelMembers_${HCM_VERSION}.ipa"
+          cyan -i original.ipa -o "$IPA_NAME" -f "$DEB_PATH"
           unzip -tqq "$IPA_NAME"
           echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
 
@@ -214,12 +176,12 @@ jobs:
         shell: bash
         run: |
           python3 compatibility/tools/ipa_tool.py audit original.ipa "$IPA_NAME" \
-            official-YTLite.dylib --hcm "$HCM_VERSION" --guard "$PLAYBACK_GUARD"
+            --hcm "$HCM_VERSION" --guard "$PLAYBACK_GUARD"
 
       - name: Upload ready-to-sign IPA
         uses: actions/upload-artifact@v4
         with:
-          name: YouTubePlus-${{ env.YT_VERSION }}-YTLite-${{ env.YTLITE_VERSION }}-HideChannelMembers-${{ env.HCM_VERSION }}
+          name: YouTubePlus-${{ env.YT_VERSION }}-Original-YTLite-HideChannelMembers-${{ env.HCM_VERSION }}
           path: ${{ env.IPA_NAME }}
           if-no-files-found: error
           retention-days: 30
@@ -229,6 +191,6 @@ jobs:
         shell: bash
         run: |
           echo "### IPA ready for SideStore signing" >> "$GITHUB_STEP_SUMMARY"
-          echo "Base: YouTubePlus ${YT_VERSION}, official YTLite ${YTLITE_VERSION} (other tweaks preserved)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Base: YouTubePlus ${YT_VERSION}, all original dylibs preserved." >> "$GITHUB_STEP_SUMMARY"
           echo "HideChannelMembers ${HCM_VERSION}; PlaybackFix hook included: ${PLAYBACK_GUARD}." >> "$GITHUB_STEP_SUMMARY"
           echo "Download the workflow artifact, unzip it, and sign/install the IPA with SideStore." >> "$GITHUB_STEP_SUMMARY"
