@@ -1,0 +1,8 @@
+Package: com.custom.membershelfinspector
+Name: Member Shelf Inspector
+Version: 0.3.0
+Architecture: iphoneos-arm
+Description: Tap-to-inspect any Turkish video member-card UIView and its ancestors.
+Maintainer: Debug Build
+Author: Debug Build
+Section: Tweaks
